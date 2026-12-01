@@ -45,7 +45,7 @@
 ./build.sh --offline
 ```
 
-编译产物输出至 `src/target/aarch64-unknown-linux-musl/release/kite-core`（静态单文件可执行程序，已内嵌 eBPF 对象），也可直接在 [Releases](https://github.com/xuanmojinxue/KiteCore/releases/tag/v0.4.0) 下载预编译二进制。
+编译产物输出至 `src/target/aarch64-unknown-linux-musl/release/kite-core`（静态单文件可执行程序，已内嵌 eBPF 对象），也可直接在 [Releases](https://github.com/xuanmojinxue/KiteCore/releases/tag/v0.4.1) 下载预编译二进制。
 
 ---
 

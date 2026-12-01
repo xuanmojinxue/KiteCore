@@ -1946,7 +1946,7 @@ dependencies = [
 
 [[package]]
 name = "kite-config"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1971,7 +1971,7 @@ dependencies = [
 
 [[package]]
 name = "kite-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes-gcm",
  "aho-corasick",
@@ -2047,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "kite-ebpf-common"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aya",
  "aya-ebpf-bindings",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "kite-nfqueue"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "libc",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "kite-outbound"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes",
  "aes-gcm",
