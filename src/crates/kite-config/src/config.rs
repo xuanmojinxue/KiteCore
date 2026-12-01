@@ -305,6 +305,49 @@ pub fn default_route_interface() -> Option<String> {
 ///  2. Or connect a UDP socket (`223.5.5.5:53`, no wire traffic) to get the
 ///     chosen source IPv4 and match it via rtnetlink `RTM_GETADDR` or `getifaddrs`.
 pub fn default_route_interface_by_socket_probe() -> Option<String> {
+    use std::net::UdpSocket;
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
+        && sock.connect("223.5.5.5:53").is_ok()
+        && let Ok(std::net::SocketAddr::V4(v4)) = sock.local_addr()
+    {
+        let local_ip = *v4.ip();
+        if !local_ip.is_unspecified() && !local_ip.is_loopback() {
+            let target = local_ip.octets();
+            unsafe {
+                let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+                if libc::getifaddrs(&mut head) == 0 {
+                    let mut found: Option<String> = None;
+                    let mut cur = head;
+                    while !cur.is_null() {
+                        let ifa = &*cur;
+                        if (ifa.ifa_flags & libc::IFF_UP as u32) != 0
+                            && !ifa.ifa_addr.is_null()
+                            && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET
+                        {
+                            let a = (*(ifa.ifa_addr as *const libc::sockaddr_in))
+                                .sin_addr
+                                .s_addr
+                                .to_ne_bytes();
+                            if a == target {
+                                let name = std::ffi::CStr::from_ptr(ifa.ifa_name)
+                                    .to_string_lossy()
+                                    .into_owned();
+                                if name != "lo" && name != "dummy0" && !name.starts_with("dae") {
+                                    found = Some(name);
+                                    break;
+                                }
+                            }
+                        }
+                        cur = ifa.ifa_next;
+                    }
+                    libc::freeifaddrs(head);
+                    if found.is_some() {
+                        return found;
+                    }
+                }
+            }
+        }
+    }
     if let Ok(trie) = std::fs::read_to_string("/proc/thread-self/net/fib_trie")
         .or_else(|_| std::fs::read_to_string("/proc/net/fib_trie"))
         && let Some(ifindex) = parse_android_netd_default_ifindex(&trie)
@@ -312,51 +355,13 @@ pub fn default_route_interface_by_socket_probe() -> Option<String> {
     {
         return Some(name);
     }
-    use std::net::UdpSocket;
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
-    sock.connect("223.5.5.5:53").ok()?;
-    let local_ip = match sock.local_addr().ok()? {
-        std::net::SocketAddr::V4(v4) => *v4.ip(),
-        _ => return None,
-    };
-    if local_ip.is_unspecified() || local_ip.is_loopback() {
-        return None;
-    }
-    let target = local_ip.octets();
-    unsafe {
-        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-        if libc::getifaddrs(&mut head) != 0 {
-            return None;
-        }
-        let mut found: Option<String> = None;
-        let mut cur = head;
-        while !cur.is_null() {
-            let ifa = &*cur;
-            if !ifa.ifa_addr.is_null() && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET {
-                let a = (*(ifa.ifa_addr as *const libc::sockaddr_in))
-                    .sin_addr
-                    .s_addr
-                    .to_ne_bytes();
-                if a == target {
-                    let name = std::ffi::CStr::from_ptr(ifa.ifa_name)
-                        .to_string_lossy()
-                        .into_owned();
-                    if name != "lo" && !name.starts_with("dae") {
-                        found = Some(name);
-                        break;
-                    }
-                }
-            }
-            cur = ifa.ifa_next;
-        }
-        libc::freeifaddrs(head);
-        found
-    }
+    None
 }
 
-/// Extract the interface index from Android netd's per-network routing tables
+/// Extract all interface indices from Android netd's per-network routing tables
 /// in `/proc/net/fib_trie` (`Id <1000 + ifindex>:` containing `/0 universe UNICAST`).
-pub fn parse_android_netd_default_ifindex(trie: &str) -> Option<u32> {
+pub fn parse_android_netd_default_ifindices(trie: &str) -> Vec<u32> {
+    let mut result = Vec::new();
     let mut current_table: Option<u32> = None;
     let mut prev_zero = false;
     for line in trie.lines() {
@@ -377,13 +382,23 @@ pub fn parse_android_netd_default_ifindex(trie: &str) -> Option<u32> {
             if trimmed == "|-- 0.0.0.0" {
                 prev_zero = true;
             } else if prev_zero && trimmed.starts_with("/0 universe UNICAST") {
-                return Some(table_id - 1000);
+                let ifindex = table_id - 1000;
+                if !result.contains(&ifindex) {
+                    result.push(ifindex);
+                }
+                prev_zero = false;
             } else {
                 prev_zero = false;
             }
         }
     }
-    None
+    result
+}
+
+/// Extract the interface index from Android netd's per-network routing tables
+/// in `/proc/net/fib_trie` (`Id <1000 + ifindex>:` containing `/0 universe UNICAST`).
+pub fn parse_android_netd_default_ifindex(trie: &str) -> Option<u32> {
+    parse_android_netd_default_ifindices(trie).into_iter().next()
 }
 
 fn ifindex_to_name(ifindex: u32) -> Option<String> {

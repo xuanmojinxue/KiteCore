@@ -369,21 +369,62 @@ pub(crate) fn dump_links() -> io::Result<Vec<LinkSnapshot>> {
 /// change) and, only when `need_default_route`, the route table. A failed
 /// route read is an error, never "no default route". Both views are the
 /// calling thread's network namespace (`/proc/net` would be the process's).
+fn is_link_up(link: &LinkSnapshot) -> bool {
+    (link.flags & libc::IFF_UP as u32) != 0
+}
+
+fn is_link_running(link: &LinkSnapshot) -> bool {
+    (link.flags & (libc::IFF_UP as u32 | libc::IFF_RUNNING as u32))
+        == (libc::IFF_UP as u32 | libc::IFF_RUNNING as u32)
+}
+
 pub(crate) fn read_topology(need_default_route: bool) -> anyhow::Result<Topology> {
     let links = dump_links().context("dump links")?;
     let default_route = if need_default_route {
         default_route(std::fs::read_to_string("/proc/thread-self/net/route"))?
+            .filter(|name| links.iter().any(|l| &l.name == name && is_link_up(l)))
+            .or_else(|| {
+                let probed = kite_config::config::default_route_interface_by_socket_probe()?;
+                links
+                    .iter()
+                    .find(|l| l.name == probed && is_link_up(l))
+                    .map(|l| l.name.clone())
+            })
             .or_else(|| {
                 let trie = std::fs::read_to_string("/proc/thread-self/net/fib_trie")
                     .or_else(|_| std::fs::read_to_string("/proc/net/fib_trie"))
                     .ok()?;
-                let ifindex = kite_config::config::parse_android_netd_default_ifindex(&trie)?;
-                links
+                let ifindices = kite_config::config::parse_android_netd_default_ifindices(&trie);
+                // Prefer an UP+RUNNING link; fall back to any UP link; never pick a DOWN link.
+                ifindices
                     .iter()
-                    .find(|l| l.ifindex.get() == ifindex)
-                    .map(|l| l.name.clone())
+                    .find_map(|&idx| {
+                        links
+                            .iter()
+                            .find(|l| {
+                                l.ifindex.get() == idx
+                                    && is_link_running(l)
+                                    && l.name != "lo"
+                                    && l.name != "dummy0"
+                                    && !l.name.starts_with("dae")
+                            })
+                            .map(|l| l.name.clone())
+                    })
+                    .or_else(|| {
+                        ifindices.iter().find_map(|&idx| {
+                            links
+                                .iter()
+                                .find(|l| {
+                                    l.ifindex.get() == idx
+                                        && is_link_up(l)
+                                        && l.name != "lo"
+                                        && l.name != "dummy0"
+                                        && !l.name.starts_with("dae")
+                                })
+                                .map(|l| l.name.clone())
+                        })
+                    })
             })
-            .or_else(kite_config::config::default_route_interface_by_socket_probe)
     } else {
         None
     };
