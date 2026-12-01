@@ -7,9 +7,8 @@
 ## 运行前置要求
 
 - **设备架构**：`aarch64`（`arm64-v8a`）
-- **运行权限**：需 **Root** 权限（用于加载 eBPF 程序、配置策略路由与 `iptables` / `TPROXY` 规则）
-- **内核版本**：硬性要求 **Linux 6.1+**（[attach.rs](src/crates/kite-core/src/ebpf/real/attach.rs) 最低限制为 `6.1`；`6.1+` 自动使用 Netlink `clsact` 回退，**`6.6+` 启用原生 TCX**）
-- **内核特性**：需开启 `BPF` / `BPF_SYSCALL`、`NET_CLS_BPF`（TC eBPF）及 `NETFILTER_XT_TARGET_TPROXY`
+- **运行权限**：已获取 **Root** 权限（KernelSU 或 Magisk）
+- **系统内核**：**Linux 6.1 及以上**（需开启 eBPF、Kernel BTF `/sys/kernel/btf/vmlinux` 与 TPROXY；5.x 及更早内核暂不支持）
 - **编译环境**（仅源码自编译需要）：Rust 工具链、`aarch64-unknown-linux-musl` 目标、LLVM/Clang（用于编译 `kite-ebpf`）
 
 ---
