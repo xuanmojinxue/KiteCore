@@ -1,5 +1,5 @@
 [package]
-name = "honk-config-fuzz"
+name = "kite-config-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-honk-config = { path = "../crates/honk-config", features = ["fuzz-checks"] }
+kite-config = { path = "../crates/kite-config", features = ["fuzz-checks"] }
 
 [workspace]
 members = ["."]

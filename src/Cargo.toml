@@ -2,28 +2,27 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/honk-config",
-    "crates/honk-ebpf-common",
-    "crates/honk-nfqueue",
-    "crates/honk-outbound",
-    "crates/honk-core",
-    "crates/honk-tool",
+    "crates/kite-config",
+    "crates/kite-ebpf-common",
+    "crates/kite-nfqueue",
+    "crates/kite-outbound",
+    "crates/kite-core",
 ]
-exclude = ["crates/honk-ebpf", "fuzz"]
+exclude = ["crates/kite-ebpf", "fuzz"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-only"
-repository = "https://github.com/Glassyiris/honk"
-authors = ["glassyiris <honk@catmint.cc> and honk contributors"]
+repository = "https://github.com/xuanmojinxue/Kite"
+authors = ["Kite contributors"]
 
 [workspace.dependencies]
 # Internal
-honk-config = { path = "crates/honk-config" }
-honk-ebpf-common = { path = "crates/honk-ebpf-common" }
-honk-nfqueue = { path = "crates/honk-nfqueue" }
-honk-outbound = { path = "crates/honk-outbound" }
+kite-config = { path = "crates/kite-config" }
+kite-ebpf-common = { path = "crates/kite-ebpf-common" }
+kite-nfqueue = { path = "crates/kite-nfqueue" }
+kite-outbound = { path = "crates/kite-outbound" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -46,10 +45,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 thiserror = "2"
 anyhow = "1"
 
-# HTTP (clash-api in honk-core, h2 probes in honk-outbound)
+# HTTP (clash-api in kite-core, h2 probes in kite-outbound)
 axum = { version = "0.8", features = ["macros"] }
 tower = "0.5"
-tower-http = { version = "0.7", features = ["cors", "fs", "trace"] }
+tower-http = { version = "0.7", features = ["cors"] }
 reqwest = { version = "0.13", features = [
     "json",
     "rustls",
@@ -90,13 +89,9 @@ aes-gcm = "0.11"
 aes = "0.9"
 chacha20 = "0.10"
 chacha20poly1305 = "0.11"
-sha1 = "0.11"
 sha2 = "0.11"
-sha3 = "0.12"
-shake = "0.1"
 hmac = "0.13"
 hkdf = "0.13"
-md-5 = "0.11"
 blake3 = "1"
 subtle = "2.6.1"
 
@@ -129,7 +124,6 @@ lru = "0.19"
 libc = "0.2"
 parking_lot = "0.13"
 dashmap = "6"
-libsystemd = "0.7"
 nix = { version = "0.31", features = [
     "time",
     "fs",
@@ -140,7 +134,6 @@ nix = { version = "0.31", features = [
     "zerocopy",
 ] }
 pin-project-lite = "0.2"
-zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 flate2 = "1.1"
 
 # Dev/test utilities

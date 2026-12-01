@@ -1,11 +1,5 @@
 src/target/
-src/crates/honk-ebpf/target/
-boxproxy/target/
-boxproxy/boxctl/target/
-webui/node_modules/
-webui/apps/lite/node_modules/
-webui/dist/
-webui/apps/lite/dist/
-webui/release/
+src/crates/kite-ebpf/target/
+build/
 *.apk
 *.tar.gz
