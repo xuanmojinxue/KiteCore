@@ -798,7 +798,12 @@ mod udp_dns_route_tests {
             mark & !CLASSIFIED_MARK,
             mark & !NFQUEUE_PENDING_MARK,
             mark & !TPROXY_MARK,
-            mark | DAE_BYPASS_MARK,
+            // [honk-android] DNS_DIRECT_MARK_KIND (0x100) is forbidden on NFQUEUE
+            // carriers; Android's DAE_BYPASS_MARK (0x1000_0000) sits in a valid
+            // generation bit inside DNS_ROUTE_MARK_MASK, while bare DAE_BYPASS_MARK
+            // lacks NFQUEUE_SIGNATURE_MARK and must still be rejected.
+            mark | DNS_DIRECT_MARK_KIND,
+            DAE_BYPASS_MARK,
             mark & !1,
         ] {
             assert_eq!(UdpDnsRoute::from_nfqueue_mark(invalid), None);

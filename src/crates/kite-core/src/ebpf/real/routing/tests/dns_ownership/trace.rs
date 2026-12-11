@@ -542,7 +542,7 @@ fn marked_direct_must_wan_redirects_capture_tcp_and_udp_witnesses() {
                     if redirected {
                         TC_ACT_REDIRECT
                     } else {
-                        TC_ACT_OK
+                        TC_ACT_UNSPEC
                     }
                 );
                 if redirected && port == 53 && protocol == IPPROTO_UDP {

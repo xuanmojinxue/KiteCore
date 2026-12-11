@@ -92,7 +92,7 @@ impl ControlPlaneHandle {
         let dns_timeout = std::time::Duration::from_millis(
             self.config.read().await.global.dns_resolve_timeout_ms,
         );
-        let resolution = self.dns_resolver.resolve_for_source(domain, source);
+        let resolution = self.dns_resolver.resolve_for_verification(domain, source);
         crate::observe::scope_pin!(resolution);
         let resolution =
             crate::observe::flows::dns::scope_purpose("domain_verification", resolution);

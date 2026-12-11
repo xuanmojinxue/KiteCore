@@ -515,6 +515,8 @@ fn dns_direct_must_marks_keep_lan_native_and_reroute_wan_v4_v6_tcp_udp() {
                 let redirected = wan && mark != 0;
                 let expected_verdict = if redirected {
                     TC_ACT_REDIRECT
+                } else if wan {
+                    TC_ACT_UNSPEC
                 } else {
                     TC_ACT_OK
                 };

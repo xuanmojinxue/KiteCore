@@ -329,16 +329,39 @@ impl DnsForwarder {
         }
         let socket = socket?;
 
-        tokio::time::timeout(self.query_timeout, async {
-            socket.send(raw_query).await?;
-            let mut response = vec![0u8; usize::from(u16::MAX)];
-            let received = socket.recv(&mut response).await?;
-            response.truncate(received);
-            Ok::<_, std::io::Error>(response)
-        })
-        .await
-        .context("asis UDP query timeout")?
-        .context("asis UDP exchange")
+        // [honk-android] Stepped UDP retransmission (400ms / 1200ms) within
+        // `self.query_timeout` so a single dropped cellular DNS packet recovers
+        // in ~450ms instead of stalling for the full 2000ms query timeout.
+        const ASIS_UDP_RETRANSMIT_OFFSETS: [std::time::Duration; 2] = [
+            std::time::Duration::from_millis(400),
+            std::time::Duration::from_millis(1200),
+        ];
+        let started = tokio::time::Instant::now();
+        let deadline = started + self.query_timeout;
+        let mut response = vec![0u8; usize::from(u16::MAX)];
+        let mut next_retry = 0usize;
+        socket.send(raw_query).await.context("asis UDP exchange")?;
+        loop {
+            let wait_until = ASIS_UDP_RETRANSMIT_OFFSETS
+                .get(next_retry)
+                .map(|offset| (started + *offset).min(deadline))
+                .unwrap_or(deadline);
+            match tokio::time::timeout_at(wait_until, socket.recv(&mut response)).await {
+                Ok(Ok(received)) => {
+                    response.truncate(received);
+                    return Ok(response);
+                }
+                Ok(Err(err)) => return Err(err).context("asis UDP exchange"),
+                Err(_)
+                    if tokio::time::Instant::now() < deadline
+                        && next_retry < ASIS_UDP_RETRANSMIT_OFFSETS.len() =>
+                {
+                    next_retry += 1;
+                    socket.send(raw_query).await.context("asis UDP exchange")?;
+                }
+                Err(_) => return Err(anyhow::anyhow!("asis UDP query timeout")),
+            }
+        }
     }
 
     async fn query_asis_tcp(

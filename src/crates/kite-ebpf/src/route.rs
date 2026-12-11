@@ -125,8 +125,10 @@ pub unsafe extern "C" fn honk_normalize_process_name(
         return 0;
     }
     unsafe { kite_ebpf_common::conn::zero_in_place_volatile(output) };
-    let mut state = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
-    unsafe { kite_ebpf_common::conn::zero_in_place_volatile(&mut state as *mut _) };
+    let mut state =
+        core::mem::MaybeUninit::<kite_ebpf_common::routing_policy::ProcessNameNormalizer>::uninit();
+    unsafe { kite_ebpf_common::conn::zero_in_place_volatile(state.as_mut_ptr()) };
+    let mut state = unsafe { state.assume_init() };
     for _ in 0..16 {
         if unsafe { honk_normalize_process_step(&mut state, input, output) } != 0 {
             break;

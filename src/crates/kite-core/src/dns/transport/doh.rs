@@ -305,6 +305,11 @@ fn h2_error(
     anyhow::Error::msg(context)
 }
 
+/// [honk-android] Periodic HTTP/2 PING keepalive so cellular CGNAT idle drops
+/// are detected proactively instead of stalling the next DoH query for >5s.
+const DOH_H2_PING_INTERVAL: Duration = Duration::from_secs(25);
+const DOH_H2_PING_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn spawn_h2<S>(
     tls: S,
     active_tasks: Arc<AtomicUsize>,
@@ -313,17 +318,61 @@ async fn spawn_h2<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (sender, conn) = handshake(tls)
+    let (sender, mut conn) = handshake(tls)
         .await
         .map_err(|error| h2_error("HTTP/2 handshake", error, carrier_failure.as_deref()))?;
+    let ping_pong = conn.ping_pong();
     let driver = OwnedTask::spawn(
         async move {
-            if let Err(error) = conn.await {
-                debug!(
-                    error = %error,
-                    transport = "doh",
-                    "dns transport driver stopped"
+            let keepalive = async {
+                let Some(mut ping_pong) = ping_pong else {
+                    std::future::pending::<()>().await;
+                    return;
+                };
+                let mut interval = tokio::time::interval_at(
+                    tokio::time::Instant::now() + DOH_H2_PING_INTERVAL,
+                    DOH_H2_PING_INTERVAL,
                 );
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    match tokio::time::timeout(
+                        DOH_H2_PING_TIMEOUT,
+                        ping_pong.ping(h2::Ping::opaque()),
+                    )
+                    .await
+                    {
+                        Ok(Ok(_pong)) => {}
+                        Ok(Err(error)) => {
+                            debug!(
+                                error = %error,
+                                transport = "doh",
+                                "DoH HTTP/2 keepalive PING failed; closing session"
+                            );
+                            break;
+                        }
+                        Err(_) => {
+                            debug!(
+                                timeout_secs = DOH_H2_PING_TIMEOUT.as_secs(),
+                                transport = "doh",
+                                "DoH HTTP/2 keepalive PING timed out; closing stale session"
+                            );
+                            break;
+                        }
+                    }
+                }
+            };
+            tokio::select! {
+                result = conn => {
+                    if let Err(error) = result {
+                        debug!(
+                            error = %error,
+                            transport = "doh",
+                            "dns transport driver stopped"
+                        );
+                    }
+                }
+                () = keepalive => {}
             }
         },
         active_tasks,

@@ -30,16 +30,23 @@ use crate::ebpf::interface::{self, ApplyReport, BindingSnapshot, InterfacePlan, 
 use crate::netlink::{RTM_DELLINK, RTM_NEWLINK};
 
 // A captive-portal login may add only a default route to an already-up link.
+// [honk-android] Subscribe to IPv4/IPv6 policy rule updates (`RTMGRP_IPV4_RULE`
+// = 1<<(8-1) = 0x80, `RTMGRP_IPV6_RULE` = 1<<(19-1) = 0x40000) so Android netd
+// default-network switches (`ip rule 31000`) wake the watcher immediately.
 const RTMGRP_LINK_MASK: u32 = 1;
 const RTMGRP_IPV4_IFADDR: u32 = 0x10;
 const RTMGRP_IPV4_ROUTE: u32 = 0x40;
+const RTMGRP_IPV4_RULE: u32 = 0x80;
 const RTMGRP_IPV6_IFADDR: u32 = 0x100;
 const RTMGRP_IPV6_ROUTE: u32 = 0x400;
+const RTMGRP_IPV6_RULE: u32 = 0x40000;
 const RTMGRP_NETWORK_MASK: u32 = RTMGRP_LINK_MASK
     | RTMGRP_IPV4_IFADDR
     | RTMGRP_IPV4_ROUTE
+    | RTMGRP_IPV4_RULE
     | RTMGRP_IPV6_IFADDR
-    | RTMGRP_IPV6_ROUTE;
+    | RTMGRP_IPV6_ROUTE
+    | RTMGRP_IPV6_RULE;
 // Events are a wakeup hint only — reconcile re-reads ground truth — but a
 // dropped datagram would stall a pending interface forever, so a slow ticker
 // backstops the subscription (and is the only trigger without one).

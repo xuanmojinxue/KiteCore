@@ -622,3 +622,47 @@ async fn claimed_node_host_keeps_both_families_under_a_prefer_strategy() {
     );
     assert_eq!(pool.counts(), [1, 1]);
 }
+
+#[tokio::test]
+async fn verification_uses_cached_asis_answer_without_missing_original_destination() {
+    let mut config = honk_config::parser::parse_dae_config(
+        "dns {\n routing {\n  request {\n   qname(suffix: douyin.test) -> asis\n   fallback: default\n  }\n }\n}\n",
+    )
+    .unwrap()
+    .dns;
+    config.strategy = DnsStrategy::Ipv4Only;
+    let pool = ScriptedPool::new(Reply::Failure, Reply::Failure);
+    let resolver = resolver_with_config(pool.clone(), &config);
+
+    // Seed an `AsIs` positive cache entry as if the client resolved through `asis`.
+    let raw_query = crate::dns::forwarder::build_dns_query("cdn.douyin.test", 1);
+    let query_ctx = crate::dns::query::QueryContext::parse(&raw_query).unwrap();
+    let asis_dst: std::net::SocketAddr = "43.239.172.1:53".parse().unwrap();
+    let key = crate::dns::cache::CacheKey::new(
+        &query_ctx,
+        None,
+        crate::dns::planner::RequestScope::AsIs(asis_dst),
+        crate::dns::cache::OperationKind::Resolve,
+    );
+    let wire = address_response(&raw_query, 1, 300);
+    resolver
+        .forwarder()
+        .cache_service()
+        .await
+        .put_exact(key, wire, 300, None);
+
+    // Strict source resolution still rejects `asis` without original_dst...
+    let strict_err = resolver
+        .resolve_for_source("cdn.douyin.test", "10.7.132.21:44444".parse().unwrap())
+        .await
+        .expect_err("strict resolve_for_source must reject asis");
+    assert!(strict_err.to_string().contains("original destination"));
+
+    // ...while SNI reality verification hits the cached `asis` answer in 0ms.
+    let verified = resolver
+        .resolve_for_verification("cdn.douyin.test", "10.7.132.21:44444".parse().unwrap())
+        .await
+        .expect("verification must resolve from cached asis entry");
+    assert_eq!(verified.ipv4, ["192.0.2.10".parse::<IpAddr>().unwrap()]);
+    assert_eq!(pool.counts(), [0, 0]);
+}

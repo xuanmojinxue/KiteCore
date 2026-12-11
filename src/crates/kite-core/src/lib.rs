@@ -25,6 +25,7 @@ pub(crate) mod degradations;
 pub mod dns;
 pub(crate) mod download_route;
 pub mod ebpf;
+pub(crate) mod geodata_updater;
 pub mod kite_ext;
 mod logging;
 mod marked_http;
@@ -1831,14 +1832,16 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
 
     let cmd_tx = control_plane.command_sender();
 
-    subscription_supervisor.route_through(download_route::SharedOutbounds {
+    let shared_download_outbounds = download_route::SharedOutbounds {
         router: control_plane.traffic_router(),
         config: control_plane.config_handle(),
         group_manager: control_plane.group_manager(),
         proxy_registry: control_plane.proxy_registry(),
         runtime_registry: control_plane.runtime_registry(),
-    });
+    };
+    subscription_supervisor.route_through(shared_download_outbounds.clone());
     subscription_supervisor.start(cmd_tx.clone());
+    geodata_updater::spawn(shared_download_outbounds, cli.data_dir.clone());
     #[cfg(feature = "native-api")]
     control_plane.attach_subscriptions(subscription_supervisor.handle());
     let reload_subscription_supervisor = subscription_supervisor.handle();

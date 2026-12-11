@@ -173,7 +173,7 @@ fn later_fragments_of_a_redirected_or_dropped_datagram_are_dropped() {
             );
             assert_eq!(
                 verdict(&backend, side, &fragment(src, dst, 444, id, true)),
-                TC_ACT_OK,
+                pass,
                 "{context}: accepted first fragment"
             );
             assert_eq!(

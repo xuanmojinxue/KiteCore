@@ -69,16 +69,12 @@ impl RealEbpfBackend {
         let (dae0_ifindex, dae0peer_ifindex, dae0peer_mac) =
             (dae0.ifindex(), dae0.peer_ifindex(), dae0.peer_mac());
         let wan_ifindex = 0u32;
-        // Enable bpf_redirect_peer on kernels >= 6.8, and also on backported
-        // LTS kernels that received the CVE-2024-37959 fix:
-        //   5.15.164+, 6.1.99+, 6.6.40+
-        // https://www.kernel.org/doc/Documentation/networking/netkit.rst
+        // Enable bpf_redirect_peer only on kernels >= 6.8 (CVE-2024-37959 mainline fix + Netkit).
+        // Earlier LTS/GKI kernels (such as Android 6.6.x with vendor Wi-Fi GRO) stay on
+        // standard bpf_redirect to avoid synchronous cross-netns skb_segment panics.
         let use_redirect_peer = match kernel_version() {
             Some((major, minor, patch)) => {
-                let enabled = (major > 6 || (major == 6 && minor >= 8))   // >= 6.8
-                    || (major == 5 && minor == 15 && patch >= 164)        // >= 5.15.164
-                    || (major == 6 && minor == 1 && patch >= 99)          // >= 6.1.99
-                    || (major == 6 && minor == 6 && patch >= 40); // >= 6.6.40
+                let enabled = major > 6 || (major == 6 && minor >= 8); // >= 6.8 only
                 if enabled {
                     info!(
                         "Kernel {}.{}.{} supports bpf_redirect_peer, enabling",
@@ -235,7 +231,9 @@ impl RealEbpfBackend {
             .map_err(|error| anyhow::anyhow!("required socket identity capture: {error}"))?;
         let cgroup_file = std::fs::File::open(&cgroup_path)
             .map_err(|e| anyhow::anyhow!("open cgroup {}: {}", cgroup_path, e))?;
-        upgrade_android_cgroup_legacy_hooks(&cgroup_file);
+        if is_android_runtime() {
+            upgrade_android_cgroup_legacy_hooks(&cgroup_file);
+        }
         let (create_name, cg_addr_names) = match pname_mode {
             process_name::PnameCaptureMode::Argv0 => (
                 "tproxy_wan_cg_sock_create",
@@ -284,7 +282,9 @@ impl RealEbpfBackend {
             let link_id = p
                 .attach(&cgroup_file, aya::programs::CgroupAttachMode::Single)
                 .map_err(|error| {
-                    anyhow::anyhow!("required socket identity program {name} attach: {error} / debug={error:?}")
+                    anyhow::anyhow!(
+                        "required socket identity program {name} attach: {error} / debug={error:?}"
+                    )
                 })?;
             cgroup_sock_addr_links.push(p.take_link(link_id)?);
         }
@@ -435,7 +435,10 @@ impl RealEbpfBackend {
             && let Err(err) =
                 crate::netlink::NlSock::new().and_then(|mut nl| nl.tc_ensure_clsact(ifindex))
         {
-            warn!("tc_ensure_clsact('{}', ifindex={}) failed: {}", iface, ifindex, err);
+            warn!(
+                "tc_ensure_clsact('{}', ifindex={}) failed: {}",
+                iface, ifindex, err
+            );
         }
         let id = p
             .attach(name.as_c_str(), dir)
@@ -456,6 +459,17 @@ impl RealEbpfBackend {
     }
 }
 
+/// [honk-android] Detect Android userspace at runtime (even when built as a
+/// static `aarch64-unknown-linux-musl` binary) so Android-specific legacy
+/// cgroup hook migration never runs on standard Linux hosts where an exclusive
+/// hook (e.g. `sock_ops`) must report a conflict instead of being migrated.
+fn is_android_runtime() -> bool {
+    Path::new("/system/build.prop").is_file()
+        || Path::new("/system/bin/app_process64").is_file()
+        || Path::new("/system/bin/app_process").is_file()
+        || Path::new("/apex/com.android.conscrypt/cacerts").is_dir()
+}
+
 /// [honk-android] Android netd pre-attaches 15 BPF programs to the root cgroup
 /// in legacy mode (`attach_flags == 0`). The kernel refuses any `BPF_LINK_CREATE`
 /// or `BPF_F_ALLOW_MULTI` attachment on a hook that currently holds a legacy
@@ -463,9 +477,7 @@ impl RealEbpfBackend {
 /// (`attach_flags == 0` with `prog_cnt > 0`), and if so, detach each program and
 /// immediately re-attach the exact same program FD with `BPF_F_ALLOW_MULTI`.
 fn upgrade_android_cgroup_legacy_hooks(cgroup_file: &std::fs::File) {
-    use aya_obj::generated::{
-        BPF_F_ALLOW_MULTI, bpf_attach_type::*, bpf_attr, bpf_cmd::*,
-    };
+    use aya_obj::generated::{BPF_F_ALLOW_MULTI, bpf_attach_type::*, bpf_attr, bpf_cmd::*};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     let cgroup_fd = cgroup_file.as_raw_fd() as u32;
@@ -500,7 +512,9 @@ fn upgrade_android_cgroup_legacy_hooks(cgroup_file: &std::fs::File) {
         for &id in &prog_ids[..count] {
             let mut gattr: bpf_attr = unsafe { core::mem::zeroed() };
             gattr.__bindgen_anon_6.__bindgen_anon_1.prog_id = id;
-            if let Ok(fd) = unsafe { super::syscall::bpf_syscall(BPF_PROG_GET_FD_BY_ID as _, &mut gattr) } {
+            if let Ok(fd) =
+                unsafe { super::syscall::bpf_syscall(BPF_PROG_GET_FD_BY_ID as _, &mut gattr) }
+            {
                 fds.push((id, unsafe { OwnedFd::from_raw_fd(fd as i32) }));
             }
         }
@@ -519,10 +533,21 @@ fn upgrade_android_cgroup_legacy_hooks(cgroup_file: &std::fs::File) {
             aattr.__bindgen_anon_5.attach_bpf_fd = prog_fd.as_raw_fd() as u32;
             aattr.__bindgen_anon_5.attach_type = attach_type;
             aattr.__bindgen_anon_5.attach_flags = BPF_F_ALLOW_MULTI;
-            if let Err(errno) = unsafe { super::syscall::bpf_syscall(BPF_PROG_ATTACH as _, &mut aattr) } {
-                warn!(attach_type, prog_id = *id, errno, "failed to upgrade legacy cgroup hook to multi");
+            if let Err(errno) =
+                unsafe { super::syscall::bpf_syscall(BPF_PROG_ATTACH as _, &mut aattr) }
+            {
+                warn!(
+                    attach_type,
+                    prog_id = *id,
+                    errno,
+                    "failed to upgrade legacy cgroup hook to multi"
+                );
             } else {
-                info!(attach_type, prog_id = *id, "upgraded Android legacy cgroup hook to BPF_F_ALLOW_MULTI");
+                info!(
+                    attach_type,
+                    prog_id = *id,
+                    "upgraded Android legacy cgroup hook to BPF_F_ALLOW_MULTI"
+                );
             }
         }
     }

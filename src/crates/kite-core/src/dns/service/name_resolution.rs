@@ -310,6 +310,104 @@ impl DnsService {
         Ok(resolved)
     }
 
+    /// [honk-android] Resolve a sniffed SNI domain for `dial_mode: domain`
+    /// reality verification. Keeps `resolve_name_for_source`'s strict
+    /// `MissingOriginalDestination` contract intact while preventing `asis`
+    /// domains from failing 100% of reality checks and flooding DNS logs with
+    /// bogus 0ms `SERVFAIL` entries.
+    pub(crate) async fn resolve_name_for_verification(
+        &self,
+        domain: &str,
+        source: SocketAddr,
+    ) -> anyhow::Result<ResolvedAddr> {
+        let domain = normalize_domain(domain)?;
+        if let Ok(ip) = domain.parse::<IpAddr>() {
+            return Ok(literal(ip));
+        }
+
+        let lease = self
+            .provider()
+            .map(|provider| provider.try_acquire())
+            .transpose()?;
+        let forwarder = lease.as_ref().map_or_else(
+            || self.forwarder(),
+            |lease| Arc::clone(lease.runtime().forwarder()),
+        );
+        let check_v4 = forwarder.strategy != DnsStrategy::Ipv6Only;
+        let check_v6 = forwarder.strategy != DnsStrategy::Ipv4Only;
+        let routes_to_asis = (check_v4
+            && matches!(
+                forwarder
+                    .routing
+                    .select_request_with_source(&domain, 1, Some(source.ip()))
+                    .0,
+                crate::dns::routing::DnsRequestDecision::AsIs
+            ))
+            || (check_v6
+                && matches!(
+                    forwarder
+                        .routing
+                        .select_request_with_source(&domain, 28, Some(source.ip()))
+                        .0,
+                    crate::dns::routing::DnsRequestDecision::AsIs
+                ));
+
+        if !routes_to_asis {
+            drop(lease);
+            return self.resolve_name_for_source(&domain, source).await;
+        }
+
+        if forwarder.cache_enabled
+            && let Some((mut ipv4, mut ipv6, min_ttl)) =
+                forwarder.cache_service().await.lookup_asis_ips(&domain)
+        {
+            if !check_v4 {
+                ipv4.clear();
+            }
+            if !check_v6 {
+                ipv6.clear();
+            }
+            if !ipv4.is_empty() || !ipv6.is_empty() {
+                debug!(
+                    lookup_kind = "verification_asis_cache",
+                    ipv4_present = !ipv4.is_empty(),
+                    ipv6_present = !ipv6.is_empty(),
+                    "DNS verified via cached asis answer"
+                );
+                return Ok(ResolvedAddr {
+                    ipv4,
+                    ipv6,
+                    min_ttl,
+                });
+            }
+        }
+
+        drop(lease);
+        let addresses = kite_outbound::bootstrap::resolve(&domain)
+            .await
+            .map_err(|source| NameResolutionError::Bootstrap {
+                domain: domain.clone(),
+                source: source.into(),
+            })?;
+        let mut ipv4 = Vec::new();
+        let mut ipv6 = Vec::new();
+        for addr in addresses {
+            match addr {
+                IpAddr::V4(_) if check_v4 => ipv4.push(addr),
+                IpAddr::V6(_) if check_v6 => ipv6.push(addr),
+                _ => {}
+            }
+        }
+        if ipv4.is_empty() && ipv6.is_empty() {
+            return Err(NameResolutionError::NoAddresses { domain }.into());
+        }
+        Ok(ResolvedAddr {
+            ipv4,
+            ipv6,
+            min_ttl: 60,
+        })
+    }
+
     pub(crate) async fn resolve_name_with_fallback<F, Fut>(
         &self,
         domain: &str,

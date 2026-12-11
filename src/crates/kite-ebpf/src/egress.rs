@@ -215,7 +215,6 @@ pub fn do_tproxy_lan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     Ok(TC_ACT_UNSPEC)
 }
 
-
 /// [honk-android] 把 handoff 条目写成"全新快照"，全程逐字段 volatile 直写。
 ///
 /// 为什么不用 `write_bytes` / 结构体整体赋值：
@@ -261,10 +260,7 @@ fn fill_handoff_fresh(
         core::ptr::write_volatile(pad_ptr, 0u8);
         core::ptr::write_volatile(pad_ptr.add(1), 0u8);
         core::ptr::write_volatile(pad_ptr.add(2), 0u8);
-        core::ptr::write_volatile(
-            core::ptr::addr_of_mut!((*r).decision_token),
-            decision_token,
-        );
+        core::ptr::write_volatile(core::ptr::addr_of_mut!((*r).decision_token), decision_token);
         // [u8;6] / [u8;16]：展开成定长 store，不调 memcpy
         let mac_ptr = core::ptr::addr_of_mut!((*r).mac) as *mut u8;
         for i in 0..6 {
@@ -464,8 +460,10 @@ fn do_tproxy_wan_egress_tcp(
     // Egress runs after route lookup: a nonzero direct mark needs a fresh
     // userspace dial, including terminal DNS rules.
     if outbound == OUTBOUND_DIRECT && mark == 0 && (!dns || must) {
-        ctx.set_mark(mark);
-        return Err(TC_ACT_OK);
+        // [honk-android] Preserve existing skb->mark (e.g. Qualcomm's
+        // qcom_qos_filter_POSTROUTING QoS mark on rmnet_data+) and return
+        // TC_ACT_UNSPEC so downstream TCX/clsact classifiers still run.
+        return Err(TC_ACT_UNSPEC);
     } else if outbound == OUTBOUND_BLOCK {
         return Err(TC_ACT_SHOT);
     }
@@ -580,8 +578,9 @@ fn fast_path_decision(
 ) -> Verdict {
     let dns = tuples.five.dst_port == 53;
     if outbound == OUTBOUND_DIRECT && mark == 0 && (!dns || must) {
-        ctx.set_mark(mark);
-        return Err(TC_ACT_OK);
+        // [honk-android] Preserve existing skb->mark (e.g. Qualcomm's QoS mark
+        // on rmnet_data+) and return TC_ACT_UNSPEC so downstream hooks run.
+        return Err(TC_ACT_UNSPEC);
     } else if outbound == OUTBOUND_BLOCK {
         return Err(TC_ACT_SHOT);
     }
@@ -815,13 +814,20 @@ fn do_tproxy_wan_egress_udp(
                 routing_meta_flags,
             );
             if state.is_none() {
-                if crate::maps::tuple_retiring(&tuples.five)
-                    || crate::maps::CONN_STATE_MAP.get_ptr(&tuples.five).is_some()
-                {
+                if crate::maps::tuple_retiring(&tuples.five) {
                     return Err(TC_ACT_SHOT);
                 }
-                if outbound == OUTBOUND_DIRECT && mark == 0 {
-                    return Err(TC_ACT_UNSPEC);
+                if outbound == OUTBOUND_DIRECT && mark == 0 && (!dns || must) {
+                    // [honk-android] Allow native-direct UDP traffic through
+                    // while an expired offload slot awaits janitor retirement
+                    // (offload entries have zero userspace proxy/handoff state).
+                    if crate::contrack::udp::is_expired_native_direct_udp(&tuples.five) {
+                        return Err(TC_ACT_UNSPEC);
+                    }
+                    if crate::maps::CONN_STATE_MAP.get_ptr(&tuples.five).is_none() {
+                        return Err(TC_ACT_UNSPEC);
+                    }
+                    return Err(TC_ACT_SHOT);
                 }
                 return Err(TC_ACT_SHOT);
             }
@@ -923,8 +929,26 @@ fn do_tproxy_wan_egress(ctx: &TcContext, link_h_len: u32) -> Verdict {
     {
         return Err(TC_ACT_OK);
     }
+    // [honk-android] Qualcomm's `qcom_qos_reset_POSTROUTING` wipes `skb->mark`
+    // on `rmnet_data+` before TC egress, defeating the `skb->mark` check above.
+    // Check the originating socket's `sk_mark` (untouched by iptables MARK) and
+    // `control_plane_pid` before `wan_egress_non_tcp_unavailable` / TCP
+    // conntrack so honk's own outbound sockets are never dropped or
+    // self-hijacked into `dae0`.
+    let sk = unsafe { (*raw_skb(ctx)).__bindgen_anon_2.sk };
+    if crate::routing::bpf_sock_is_honk_bypass(sk) {
+        return Err(TC_ACT_UNSPEC);
+    }
+    if param.control_plane_pid != 0
+        && let Some(pid_pname) = socket_identity::lookup(ctx)
+        && pid_pname.pid == param.control_plane_pid
+    {
+        return Err(TC_ACT_UNSPEC);
+    }
     // TCP fence/expiry refusal happens inside conntrack and its post-miss check.
-    if pkt.l4proto != IPPROTO_TCP && crate::contrack::tuple_unavailable(&pkt.tuples.five) {
+    if pkt.l4proto != IPPROTO_TCP
+        && crate::contrack::wan_egress_non_tcp_unavailable(&pkt.tuples.five)
+    {
         return Err(TC_ACT_SHOT);
     }
     match pkt.l4proto {

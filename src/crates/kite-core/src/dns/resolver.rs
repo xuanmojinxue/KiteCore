@@ -67,6 +67,16 @@ impl DnsResolver {
     ) -> anyhow::Result<ResolvedAddr> {
         self.service.resolve_name_for_source(domain, source).await
     }
+
+    pub async fn resolve_for_verification(
+        &self,
+        domain: &str,
+        source: SocketAddr,
+    ) -> anyhow::Result<ResolvedAddr> {
+        self.service
+            .resolve_name_for_verification(domain, source)
+            .await
+    }
 }
 
 fn build_forwarder_from_config(config: &DnsConfig) -> anyhow::Result<Arc<DnsForwarder>> {

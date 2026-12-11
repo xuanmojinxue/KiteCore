@@ -51,7 +51,9 @@ fn direct_mode_normalizes_nonmust_proxy_in_lan_and_wan_tcp_udp() {
                 let (expected_verdict, expected_mark) = match (must, wan) {
                     (true, _) => (TC_ACT_SHOT, None),
                     (false, false) => (TC_ACT_OK, Some(CLASSIFIED_MARK)),
-                    (false, true) => (TC_ACT_OK, Some(0)),
+                    // [honk-android] Native unmarked WAN direct pass-through returns
+                    // TC_ACT_UNSPEC so downstream TCX/clsact classifiers keep running.
+                    (false, true) => (TC_ACT_UNSPEC, Some(0)),
                 };
                 let before_handoff =
                     flow_count::<TuplesKey, RoutingHandoffEntry>(&backend, "ROUTING_HANDOFF_MAP");
@@ -166,11 +168,7 @@ fn rule_direct_prefix_offload_preserves_global_handoffs() {
                                 "{context}"
                             );
                         } else {
-                            let expected = if wan && protocol == IPPROTO_TCP && tcp_flags == 0x10 {
-                                TC_ACT_UNSPEC
-                            } else {
-                                TC_ACT_OK
-                            };
+                            let expected = if wan { TC_ACT_UNSPEC } else { TC_ACT_OK };
                             assert_eq!(result.verdict, expected, "{context}");
                             assert_eq!(
                                 result.mark,

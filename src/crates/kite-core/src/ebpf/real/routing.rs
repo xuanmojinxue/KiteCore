@@ -611,17 +611,26 @@ impl RealEbpfBackend {
             .get_mut(ROUTING_POLICY_ROOT_NAME)
             .ok_or_else(|| anyhow::anyhow!("map '{ROUTING_POLICY_ROOT_NAME}' not found"))?;
         let mut root = AyaArrayOfMaps::<_, RoutingDescriptor>::try_from(root)?;
+        let is_einval = |err: &aya::maps::MapError| {
+            matches!(
+                err,
+                aya::maps::MapError::SyscallError(syscall)
+                    if syscall.io_error.raw_os_error() == Some(libc::EINVAL)
+            )
+        };
         match root.set(0, &descriptor, 0) {
             Ok(()) => Ok(descriptor),
-            Err(first_err) if used_btf => {
+            Err(first_err) if used_btf && is_einval(&first_err) => {
                 tracing::debug!(
                     error = %format_args!("{first_err:#}"),
-                    "BTF-typed routing descriptor publication failed; retrying with untyped array"
+                    "BTF-typed routing descriptor publication returned EINVAL; retrying with untyped array"
                 );
                 let mut fallback = RoutingDescriptor::create(1, 0)?;
                 fallback.set(0, &value, 0)?;
                 root.set(0, &fallback, 0).map_err(|fallback_err| {
-                    anyhow::anyhow!("{first_err}; untyped fallback: {fallback_err}")
+                    anyhow::Error::new(fallback_err).context(format!(
+                        "routing descriptor publication failed after BTF error: {first_err}"
+                    ))
                 })?;
                 Ok(fallback)
             }

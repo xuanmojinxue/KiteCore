@@ -190,6 +190,30 @@ pub(super) fn set_so_recvmark(socket: &Socket) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+const LINUX_SOL_UDP: libc::c_int = 17;
+#[cfg(target_os = "linux")]
+const LINUX_UDP_GRO: libc::c_int = 104;
+
+#[cfg(target_os = "linux")]
+fn set_udp_gro(socket: &Socket) {
+    let enabled: libc::c_int = 1;
+    // SAFETY: `enabled` is a live native integer for the duration of setsockopt.
+    let status = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            LINUX_SOL_UDP,
+            LINUX_UDP_GRO,
+            (&enabled as *const libc::c_int).cast(),
+            std::mem::size_of_val(&enabled) as libc::socklen_t,
+        )
+    };
+    if status != 0 {
+        let err = io::Error::last_os_error();
+        debug!("UDP_GRO not enabled on TPROXY listener: {}", err);
+    }
+}
+
 fn build_tproxy_udp(
     addr: SocketAddr,
     reuse_port: bool,
@@ -231,6 +255,7 @@ fn build_tproxy_udp(
             }
             set_so_mark(&socket, kite_outbound::util::bypass_mark())?;
         }
+        set_udp_gro(&socket);
         if addr.is_ipv4() {
             nix::sys::socket::setsockopt(&socket, nix::sys::socket::sockopt::Ipv4PacketInfo, &true)
                 .map_err(io::Error::from)?;
@@ -697,6 +722,7 @@ pub(super) fn cmsg_control_capacity_is_sufficient() -> bool {
         .checked_add(cmsg_space(std::mem::size_of::<libc::in6_pktinfo>()))
         .and_then(|required| required.checked_add(cmsg_space(std::mem::size_of::<u32>())))
         .and_then(|required| required.checked_add(cmsg_space(std::mem::size_of::<u32>())))
+        .and_then(|required| required.checked_add(cmsg_space(std::mem::size_of::<u16>())))
     else {
         return false;
     };
@@ -714,6 +740,7 @@ pub(super) struct UdpRecvMeta {
     pub(super) packet_mark: Option<u32>,
     #[cfg(any(feature = "native-api", test))]
     pub(super) packet_priority: Option<u32>,
+    pub(super) gro_size: Option<u16>,
     pub(super) local_addr: SocketAddr,
 }
 
@@ -735,16 +762,17 @@ impl UdpRecvStorage {
 }
 
 #[derive(Clone, Copy)]
-struct UdpRecvPacket {
-    length: usize,
+struct UdpRecvSegment {
+    slot_index: usize,
+    start: usize,
+    end: usize,
     source: SocketAddr,
     meta: UdpRecvMeta,
 }
 
 pub(super) struct UdpRecvBatch {
     slots: [UdpRecvStorage; UDP_RECV_BATCH_SIZE],
-    results: [Option<io::Result<UdpRecvPacket>>; UDP_RECV_BATCH_SIZE],
-    received: usize,
+    segments: Vec<io::Result<UdpRecvSegment>>,
     limit: usize,
     #[cfg(all(feature = "ebpf", feature = "native-api", target_os = "linux"))]
     trace: Option<crate::ebpf::real::receive_trace::ReceiveRegistration>,
@@ -764,7 +792,7 @@ impl UdpRecvBatch {
         if !cmsg_control_capacity_is_sufficient() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "recvmmsg control buffer cannot hold IPv6 ORIGDST, PKTINFO, mark and priority",
+                "recvmmsg control buffer cannot hold IPv6 ORIGDST, PKTINFO, mark, priority and UDP_GRO",
             ));
         }
         let slots = std::array::from_fn(|_| UdpRecvStorage::new(packet_capacity));
@@ -779,8 +807,7 @@ impl UdpRecvBatch {
         }
         Ok(Self {
             slots,
-            results: std::array::from_fn(|_| None),
-            received: 0,
+            segments: Vec::with_capacity(UDP_RECV_BATCH_SIZE),
             limit: UDP_RECV_BATCH_SIZE,
             #[cfg(all(feature = "ebpf", feature = "native-api", target_os = "linux"))]
             trace: None,
@@ -811,21 +838,18 @@ impl UdpRecvBatch {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.received
+        self.segments.len()
     }
 
     pub(super) fn packet(
         &self,
         index: usize,
     ) -> Result<(&[u8], SocketAddr, UdpRecvMeta), &io::Error> {
-        match self.results[index]
-            .as_ref()
-            .expect("received UDP slot must have a result")
-        {
-            Ok(packet) => Ok((
-                &self.slots[index].data[..packet.length],
-                packet.source,
-                packet.meta,
+        match &self.segments[index] {
+            Ok(seg) => Ok((
+                &self.slots[seg.slot_index].data[seg.start..seg.end],
+                seg.source,
+                seg.meta,
             )),
             Err(error) => Err(error),
         }
@@ -833,7 +857,7 @@ impl UdpRecvBatch {
 
     fn recv_now(&mut self, fd: RawFd, local_addr: SocketAddr) -> io::Result<()> {
         let limit = self.limit;
-        self.received = 0;
+        self.segments.clear();
         let mut iovecs: [libc::iovec; UDP_RECV_BATCH_SIZE] = unsafe { std::mem::zeroed() };
         let mut messages: [libc::mmsghdr; UDP_RECV_BATCH_SIZE] = unsafe { std::mem::zeroed() };
         for index in 0..limit {
@@ -899,17 +923,17 @@ impl UdpRecvBatch {
             return Err(io::Error::from(io::ErrorKind::WouldBlock));
         }
 
-        self.received = count as usize;
+        let received = count as usize;
         // Keep partial batches warm; otherwise steady medium load oscillates
         // between preparing one and eight slots every receive.
-        self.limit = if limit == 1 || self.received > 1 {
+        self.limit = if limit == 1 || received > 1 {
             UDP_RECV_BATCH_SIZE
         } else {
             1
         };
-        for (index, message) in messages[..self.received].iter().enumerate() {
+        for (index, message) in messages[..received].iter().enumerate() {
             let slot = &self.slots[index];
-            self.results[index] = Some((|| {
+            let parsed = (|| {
                 let length = message.msg_len as usize;
                 if message.msg_hdr.msg_flags & libc::MSG_TRUNC != 0 || length > slot.data.len() {
                     return Err(io::Error::new(
@@ -941,12 +965,41 @@ impl UdpRecvBatch {
                 } else {
                     meta
                 };
-                Ok(UdpRecvPacket {
-                    length,
-                    source,
-                    meta,
-                })
-            })());
+                Ok((length, source, meta))
+            })();
+
+            match parsed {
+                Ok((length, source, meta)) => {
+                    let gso_size = meta.gro_size.map(usize::from).filter(|&s| s > 0);
+                    if let Some(seg_len) = gso_size
+                        && length > seg_len
+                    {
+                        let mut start = 0;
+                        while start < length {
+                            let end = (start + seg_len).min(length);
+                            self.segments.push(Ok(UdpRecvSegment {
+                                slot_index: index,
+                                start,
+                                end,
+                                source,
+                                meta,
+                            }));
+                            start = end;
+                        }
+                    } else {
+                        self.segments.push(Ok(UdpRecvSegment {
+                            slot_index: index,
+                            start: 0,
+                            end: length,
+                            source,
+                            meta,
+                        }));
+                    }
+                }
+                Err(error) => {
+                    self.segments.push(Err(error));
+                }
+            }
         }
         Ok(())
     }
@@ -987,6 +1040,7 @@ pub(super) fn parse_cmsg_control(
     let mut packet_dst_ip = None;
     let mut packet_ifindex = None;
     let mut packet_mark = None;
+    let mut gro_size = None;
     #[cfg(any(feature = "native-api", test))]
     let mut packet_priority = None;
     #[cfg(any(feature = "native-api", test))]
@@ -1082,6 +1136,13 @@ pub(super) fn parse_cmsg_control(
                 };
                 priority_seen = true;
             }
+        } else if cmsg.cmsg_level == libc::IPPROTO_UDP && cmsg.cmsg_type == 104 {
+            if let Ok(bytes) = <[u8; 2]>::try_from(data) {
+                let size = u16::from_ne_bytes(bytes);
+                if size > 0 {
+                    gro_size = Some(size);
+                }
+            }
         }
 
         let next = offset
@@ -1108,6 +1169,7 @@ pub(super) fn parse_cmsg_control(
         packet_mark,
         #[cfg(any(feature = "native-api", test))]
         packet_priority,
+        gro_size,
         local_addr,
     })
 }

@@ -112,6 +112,63 @@ impl DnsCacheService {
         self.get_stale_slot(&CacheSlot::Exact(key.clone()), require_strict)
     }
 
+    /// [honk-android] Collect non-expired positive A/AAAA answers cached under
+    /// `RequestScope::AsIs(_)` for `domain`. Used by `verify_domain_reality()`
+    /// so `dial_mode: domain` can verify `asis`-routed domains against the
+    /// exact answer returned to the client without an `original_dst`.
+    pub(crate) fn lookup_asis_ips(
+        &self,
+        domain: &str,
+    ) -> Option<(Vec<std::net::IpAddr>, Vec<std::net::IpAddr>, u32)> {
+        let domain = domain.trim_end_matches('.');
+        let mut ipv4 = Vec::new();
+        let mut ipv6 = Vec::new();
+        let mut min_ttl = u32::MAX;
+        for shard in &self.shards {
+            let shard = lock(shard);
+            for (slot, value) in shard.iter() {
+                let CacheSlot::Exact(key) = slot else {
+                    continue;
+                };
+                if !matches!(key.scope(), crate::dns::planner::RequestScope::AsIs(_)) {
+                    continue;
+                }
+                let Some(entry) = value.positive.as_ref() else {
+                    continue;
+                };
+                if !entry.strict_reusable || entry.is_expired() {
+                    continue;
+                }
+                let Some((qname, qtype)) =
+                    crate::dns::forwarder::parse_dns_question(key.wire_identity())
+                else {
+                    continue;
+                };
+                if (qtype != 1 && qtype != 28)
+                    || !qname.trim_end_matches('.').eq_ignore_ascii_case(domain)
+                {
+                    continue;
+                }
+                let ips = crate::dns::forwarder::extract_answer_ips(&entry.response);
+                if !ips.is_empty() {
+                    min_ttl = min_ttl.min(entry.remaining_ttl_secs().max(1) as u32);
+                }
+                for ip in ips {
+                    match ip {
+                        std::net::IpAddr::V4(_) if !ipv4.contains(&ip) => ipv4.push(ip),
+                        std::net::IpAddr::V6(_) if !ipv6.contains(&ip) => ipv6.push(ip),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if ipv4.is_empty() && ipv6.is_empty() {
+            None
+        } else {
+            Some((ipv4, ipv6, if min_ttl == u32::MAX { 60 } else { min_ttl }))
+        }
+    }
+
     fn get_slot(&self, key: &CacheSlot) -> Option<CachedEntry> {
         let index = self.shard_index(key);
         let mut shard = lock(&self.shards[index]);

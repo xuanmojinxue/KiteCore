@@ -278,6 +278,25 @@ pub(crate) fn lookup_udp_available(key: &TuplesKey) -> Result<Option<&'static mu
     }
 }
 
+/// [honk-android] Returns true when `key` points to a non-retiring, expired
+/// native-direct (offload or `direct(must)`) UDP entry with no userspace proxy
+/// or staging state. Callers may re-evaluate the live policy instead of
+/// blackholing packets while awaiting janitor reclamation.
+#[inline(always)]
+pub(crate) fn is_expired_native_direct_udp(key: &TuplesKey) -> bool {
+    if tuple_retiring(key) {
+        return false;
+    }
+    let Some(lc) = crate::flow::conn_lifecycle(key) else {
+        return false;
+    };
+    if !lc.is_native_direct || lc.state != UdpDecisionState::None as u8 {
+        return false;
+    }
+    let now = unsafe { bpf_ktime_get_ns() };
+    now.saturating_sub(lc.last_seen_ns) > UDP_CONN_STATE_TIMEOUT_NS
+}
+
 /// Queued decisions keep a userspace-owned clock until their final state is published.
 #[inline(always)]
 pub fn renew_udp_reply(
@@ -338,7 +357,11 @@ fn __mark_udp_seen(
     let Some(output) = conntrack_output() else {
         return core::ptr::null_mut();
     };
-    let mac = if args.has_mac() { Some(&args.mac) } else { None };
+    let mac = if args.has_mac() {
+        Some(&args.mac)
+    } else {
+        None
+    };
     let Some(incarnation) = claim_udp_preparing_in(key, mac, output) else {
         return core::ptr::null_mut();
     };
@@ -434,7 +457,13 @@ pub fn observe_reverse_udp(key: &TuplesKey) {
 #[inline(always)]
 pub fn reverse_udp_available(key: &TuplesKey, learn: bool) -> bool {
     match lookup_udp_available(key) {
-        Err(()) => false,
+        Err(()) => {
+            // [honk-android] An expired native-direct (offload or `direct(must)`)
+            // entry has zero userspace proxy/handoff state; allow its replies
+            // through while janitor retires the stale map slot instead of
+            // dropping packets.
+            is_expired_native_direct_udp(key)
+        }
         Ok(Some(_)) => true,
         Ok(None) => {
             if learn {

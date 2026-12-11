@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "kite-ebpf-common"
-version = "0.4.0"
+version = "0.4.2"
 dependencies = [
  "aya",
  "aya-ebpf-bindings",
