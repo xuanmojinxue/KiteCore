@@ -122,8 +122,8 @@ pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
         .map_err(|e| anyhow::anyhow!("bring dae0peer up: {e}"))?;
 
     for (key, val) in [
-        ("net.ipv4.conf.dae0.rp_filter", "0"),
-        ("net.ipv4.conf.dae0.accept_local", "1"),
+        ("net.ipv4.conf.kite0.rp_filter", "0"),
+        ("net.ipv4.conf.kite0.accept_local", "1"),
     ] {
         match set_sysctl(key, val) {
             Ok(()) => info!("{} = {}", key, val),
@@ -131,9 +131,9 @@ pub(crate) fn create_dae0_link() -> anyhow::Result<(Dae0Guard, Dae0Setup)> {
         }
     }
 
-    // Enable IPv6 on dae0 for the daens IPv6 reply path.
-    let _ = set_sysctl("net.ipv6.conf.dae0.disable_ipv6", "0");
-    let _ = set_sysctl("net.ipv6.conf.dae0.forwarding", "1");
+    // Enable IPv6 on kite0 for the daens IPv6 reply path.
+    let _ = set_sysctl("net.ipv6.conf.kite0.disable_ipv6", "0");
+    let _ = set_sysctl("net.ipv6.conf.kite0.forwarding", "1");
 
     guard.ifindex = dae0_idx;
 
@@ -280,14 +280,14 @@ pub(crate) fn setup_daens_namespace(tproxy_mark: u32, tproxy_port: u16) -> anyho
             ("net.ipv4.conf.all.rp_filter", "0"),
             ("net.ipv4.conf.all.accept_local", "1"),
             ("net.ipv4.conf.all.route_localnet", "1"),
-            ("net.ipv4.conf.dae0peer.rp_filter", "0"),
-            ("net.ipv4.conf.dae0peer.accept_local", "1"),
-            ("net.ipv4.conf.dae0peer.route_localnet", "1"),
+            ("net.ipv4.conf.kite0peer.rp_filter", "0"),
+            ("net.ipv4.conf.kite0peer.accept_local", "1"),
+            ("net.ipv4.conf.kite0peer.route_localnet", "1"),
             ("net.ipv4.conf.lo.accept_local", "1"),
             ("net.ipv4.conf.lo.route_localnet", "1"),
             ("net.ipv6.conf.all.forwarding", "1"),
-            ("net.ipv6.conf.dae0peer.forwarding", "1"),
-            ("net.ipv6.conf.dae0peer.accept_ra", "0"),
+            ("net.ipv6.conf.kite0peer.forwarding", "1"),
+            ("net.ipv6.conf.kite0peer.accept_ra", "0"),
         ] {
             let _ = set_sysctl(key, val);
         }

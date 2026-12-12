@@ -227,7 +227,7 @@ pub fn is_auto_interface(name: &str) -> bool {
 /// `iface`. An auto entry (see [`is_auto_interface`]) resolves through the
 /// lowest-metric IPv4 default route. Missing or unresolved interfaces yield an
 /// empty list.
-fn interface_host_cidrs(iface: &str) -> Vec<String> {
+pub fn interface_host_cidrs(iface: &str) -> Vec<String> {
     let iface = iface.trim();
     let owned;
     let iface = if is_auto_interface(iface) {

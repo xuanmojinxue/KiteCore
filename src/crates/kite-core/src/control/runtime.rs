@@ -332,7 +332,12 @@ impl ControlPlane {
         if interfaces.is_empty() {
             return;
         }
-        let addresses = config.local_direct_cidrs();
+        let mut addresses: Vec<String> = interfaces
+            .iter()
+            .flat_map(|iface| kite_config::config::interface_host_cidrs(iface))
+            .collect();
+        addresses.sort();
+        addresses.dedup();
         let router = self.router.read().await;
         let unconfirmed: Vec<_> = addresses
             .into_iter()
